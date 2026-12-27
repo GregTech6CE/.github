@@ -3,8 +3,8 @@ name: AI Cache Warm
 # 组织级缓存保活。只以 workflow_call 暴露：缓存写入集中在可信的定时与手动触发，
 # issue 分析执行层保持只读缓存。定时入口由业务仓的薄壳工作流提供。
 #
-# 三类缓存与 ai-issue-runner.yml 共用同一套键：
-# - vibe-acp：固定平台与版本，命中即刷新访问时间；
+# 缓存与 ai-issue-runner.yml 共用同一套键：
+# - vibe-acp：按需启用（models.json 存在启用的 vibe-acp 且 BOT_ENABLE_VIBE_ACP=true 或手动 warm_vibe=true）；
 # - gt6-mirror：<cache_prefix>-<主分支 SHA>，仅在主线前进时保存新副本；
 # - golden：golden-<固定提交>，命中后不再联网。
 on:
@@ -15,6 +15,11 @@ on:
         required: false
         type: string
         default: master
+      warm_vibe:
+        description: 为 true 时强制预热 vibe-acp 缓存（仍要求 models.json 启用了 vibe-acp）
+        required: false
+        type: string
+        default: "false"
 
 permissions: {}
 
@@ -66,11 +71,23 @@ jobs:
             process.exit(1)
           }
           const golden = config.golden ?? {}
+          const modelsPath = '.gateway/config/models.json'
+          let hasVibeAcp = false
+          try {
+            const models = JSON.parse(fs.readFileSync(modelsPath, 'utf8')).pools ?? {}
+            const pool = models[config.model_pool ?? 'shared'] ?? {}
+            hasVibeAcp = (pool.endpoints ?? []).some(
+              (ep) => ep && ep.enabled !== false && ep.driver === 'acp' && ep.acp?.command === 'vibe-acp',
+            )
+          } catch {
+            hasVibeAcp = false
+          }
           const outputs = {
             code_repo: codeRepo,
             golden_repo: golden.repo ?? '',
             golden_commit: golden.commit ?? '',
             cache_prefix: `gt6-mirror-${codeRepo.toLowerCase().replaceAll('/', '-')}`,
+            has_vibe_acp: hasVibeAcp ? 'true' : 'false',
           }
           for (const [key, value] of Object.entries(outputs)) {
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`)
@@ -78,7 +95,9 @@ jobs:
           NODE
 
       # 复用组织级组合 Action 写入共享缓存：此处是唯一缓存写入口。
+      # vibe-acp 默认跳过；仅在 models.json 启用 vibe-acp 且显式开启 BOT_ENABLE_VIBE_ACP 或 warm_vibe 时预热。
       - name: Setup vibe-acp
+        if: steps.repo.outputs.has_vibe_acp == 'true' && (vars.BOT_ENABLE_VIBE_ACP == 'true' || inputs.warm_vibe == 'true')
         uses: GregTech6CE/.github/actions/setup-vibe@master
         with:
           save-cache: 'true'

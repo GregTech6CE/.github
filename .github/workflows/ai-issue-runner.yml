@@ -2,7 +2,7 @@ name: AI Issue Runner
 
 # 组织级 issue 分析执行层。只以 workflow_call 暴露：业务仓的触发薄壳负责事件过滤与
 # 防刷判定，本文件负责执行与写回。执行器代码由 ai-gateway 的 `snapshot` Release 发布，
-# 本工作流不编译任何代码；ACP 工具直接使用官方预编译包。
+# 本工作流不编译任何代码。
 #
 # 权限与凭据边界（改动时逐条保持）：
 # - 顶层 permissions 为空，权限只在真正需要的 job 内声明；
@@ -170,6 +170,8 @@ jobs:
     steps:
       # 出网白名单：与 deploy/egress-allowlist.txt 对齐。
       # 改这里时同步改那份文件，否则 Docker 侧与 CI 侧的边界会漂移。
+      # 备用入口域名（api.mistral.ai:443 / chat.mistral.ai:443 / api.cline.bot:443）
+      # 已在 deploy/egress-allowlist.txt 注释收紧；重新启用对应入口时同步取消注释并放行。
       - name: Harden runner (egress allowlist)
         uses: step-security/harden-runner@v2
         with:
@@ -182,11 +184,11 @@ jobs:
             *.githubusercontent.com:443
             *.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
-            api.mistral.ai:443
-            chat.mistral.ai:443
-            api.cline.bot:443
+            token-plan.maas.qianwenaiapi.com:443
       # 工具与镜像同步复用组织级组合 Action；analysis 仅只读消费缓存，写入统一由 ai-cache-warm.yml 负责。
+      # vibe-acp 按需启用（默认关闭；重新启用 Mistral Vibe 时置变量 BOT_ENABLE_VIBE_ACP=true）。
       - name: Setup vibe-acp
+        if: vars.BOT_ENABLE_VIBE_ACP == 'true'
         uses: GregTech6CE/.github/actions/setup-vibe@master
         with:
           save-cache: 'false'
@@ -219,6 +221,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE: ${{ inputs.issue }}
           BOT_ENABLED: ${{ vars.BOT_ENABLED }}
+          MODEL_KEY_QWEN: ${{ secrets.MODEL_KEY_QWEN }}
           MODEL_KEY_MISTRAL: ${{ secrets.MODEL_KEY_MISTRAL }}
           MODEL_KEY_CLINEPASS: ${{ secrets.MODEL_KEY_CLINEPASS }}
         run: node .gateway/apps/ci/dist/jobs/analysis.js
